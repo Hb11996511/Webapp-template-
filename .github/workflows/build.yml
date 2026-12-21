@@ -72,6 +72,7 @@ jobs:
               <uses-permission android:name="android.permission.INTERNET" />
               <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
               <uses-permission android:name="android.permission.VIBRATE" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
               <uses-permission android:name="android.permission.CAMERA" />
               <uses-permission android:name="android.permission.RECORD_AUDIO" />
               <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
@@ -100,11 +101,18 @@ jobs:
                   <activity
                       android:name=".MainActivity"
                       android:exported="true"
+                      android:launchMode="singleTask"
                       android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout|uiMode|density"
                       android:windowSoftInputMode="adjustResize">
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
                           <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                      <intent-filter>
+                          <action android:name="android.intent.action.VIEW" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                          <category android:name="android.intent.category.BROWSABLE" />
+                          <data android:scheme="__SCHEME__" />
                       </intent-filter>
                   </activity>
 
@@ -126,22 +134,51 @@ jobs:
             "startUrl": "",
             "orientation": "auto",
             "fullscreen": false,
+            "hideStatus": false,
+            "hideNav": false,
+            "cutout": false,
             "statusBarColor": "#000000",
             "statusBarDarkIcons": false,
             "navBarColor": "#000000",
             "navBarDarkIcons": false,
             "keepScreenOn": false,
+            "secure": false,
             "pullToRefresh": false,
             "desktopMode": false,
             "openLinksExternal": false,
+            "popups": true,
             "zoom": false,
+            "fixedTextSize": false,
+            "userAgentSuffix": "",
+            "doubleBackExit": false,
+            "exitMessage": "Press back again to exit",
             "mixedContent": true,
             "cache": "default",
+            "splash": { "enabled": false, "color": "#FFFFFF", "ms": 1500 },
             "permissions": { "camera": true, "microphone": true, "location": true }
           }
           EOF_3
+          mkdir -p "$(dirname "app/src/main/assets/offline.html")"
+          cat > 'app/src/main/assets/offline.html' <<'EOF_4'
+          <!DOCTYPE html>
+          <html>
+          <head>
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width, initial-scale=1">
+          <style>
+          body{font-family:sans-serif;text-align:center;padding:48px 20px;color:#333}
+          button{padding:12px 24px;font-size:1rem;margin-top:16px}
+          </style>
+          </head>
+          <body>
+          <h2>No connection</h2>
+          <p>اتصال به اینترنت برقرار نیست<br>Please check your connection and try again</p>
+          <button onclick="AndroidAPI.retry()">Retry / تلاش دوباره</button>
+          </body>
+          </html>
+          EOF_4
           mkdir -p "$(dirname "app/src/main/assets/www/index.html")"
-          cat > 'app/src/main/assets/www/index.html' <<'EOF_4'
+          cat > 'app/src/main/assets/www/index.html' <<'EOF_5'
           <!DOCTYPE html>
           <html lang="fa" dir="rtl">
           <head>
@@ -162,6 +199,9 @@ jobs:
           <button onclick="AndroidAPI.flashlight(true)">چراغ‌قوه روشن</button>
           <button onclick="AndroidAPI.flashlight(false)">چراغ‌قوه خاموش</button>
           <button onclick="AndroidAPI.share('تست اشتراک‌گذاری')">اشتراک‌گذاری</button>
+          <button onclick="AndroidAPI.copy('متن کپی‌شده')">کپی در کلیپ‌بورد</button>
+          <button onclick="AndroidAPI.showNotification('سلام','این یک اعلان تست است')">اعلان</button>
+          <button onclick="out.textContent='باتری: '+AndroidAPI.getBattery()+'% | آنلاین: '+AndroidAPI.isOnline()">باتری و اینترنت</button>
           <button onclick="dl()">ذخیره‌ی فایل (دانلود)</button>
           <button onclick="geo()">موقعیت مکانی</button>
           <button onclick="cam()">دوربین (WebRTC)</button>
@@ -175,31 +215,48 @@ jobs:
           </script>
           </body>
           </html>
-          EOF_4
+          EOF_5
           mkdir -p "$(dirname "app/src/main/java/com/template/webview/MainActivity.kt")"
-          cat > 'app/src/main/java/com/template/webview/MainActivity.kt' <<'EOF_5'
+          cat > 'app/src/main/java/com/template/webview/MainActivity.kt' <<'EOF_6'
           package com.template.webview
 
           import android.Manifest
           import android.app.Activity
           import android.app.AlertDialog
+          import android.app.Dialog
           import android.app.DownloadManager
+          import android.app.Notification
+          import android.app.NotificationChannel
+          import android.app.NotificationManager
+          import android.app.PendingIntent
+          import android.content.ClipData
+          import android.content.ClipboardManager
           import android.content.ContentValues
           import android.content.Context
           import android.content.Intent
           import android.content.pm.ActivityInfo
           import android.content.pm.PackageManager
+          import android.graphics.BitmapFactory
           import android.graphics.Color
           import android.hardware.camera2.CameraCharacteristics
           import android.hardware.camera2.CameraManager
+          import android.net.ConnectivityManager
+          import android.net.NetworkCapabilities
           import android.net.Uri
+          import android.os.BatteryManager
           import android.os.Build
           import android.os.Bundle
           import android.os.Environment
+          import android.os.Handler
+          import android.os.Looper
+          import android.os.Message
           import android.os.VibrationEffect
           import android.os.Vibrator
           import android.provider.MediaStore
           import android.util.Base64
+          import android.view.Gravity
+          import android.view.View
+          import android.view.ViewGroup
           import android.view.WindowManager
           import android.webkit.CookieManager
           import android.webkit.GeolocationPermissions
@@ -210,11 +267,14 @@ jobs:
           import android.webkit.URLUtil
           import android.webkit.ValueCallback
           import android.webkit.WebChromeClient
+          import android.webkit.WebResourceError
           import android.webkit.WebResourceRequest
           import android.webkit.WebResourceResponse
           import android.webkit.WebSettings
           import android.webkit.WebView
           import android.webkit.WebViewClient
+          import android.widget.FrameLayout
+          import android.widget.ImageView
           import android.widget.Toast
           import androidx.core.content.FileProvider
           import androidx.core.view.WindowInsetsCompat
@@ -228,12 +288,25 @@ jobs:
 
               private lateinit var webView: WebView
               private lateinit var swipe: SwipeRefreshLayout
+              private lateinit var root: FrameLayout
               private var cfg = JSONObject()
               private var permCb: ((Boolean) -> Unit)? = null
               private var fileCb: ValueCallback<Array<Uri>>? = null
               private var camUri: Uri? = null
 
+              private val ui = Handler(Looper.getMainLooper())
+              private var splash: View? = null
+              private var pageReady = false
+              private var splashDone = false
+              private var customView: View? = null
+              private var customCb: WebChromeClient.CustomViewCallback? = null
+              private var launchUrl = ""
+              private var launchSent = false
+              private var failedUrl = ""
+              private var lastBack = 0L
+
               private val host = "appassets.androidplatform.net"
+              private val match = ViewGroup.LayoutParams.MATCH_PARENT
 
               private fun perm(name: String): Boolean =
                   cfg.optJSONObject("permissions")?.optBoolean(name, true) ?: true
@@ -255,13 +328,15 @@ jobs:
                       JSONObject()
                   }
 
-                  requestedOrientation = when (cfg.optString("orientation", "auto")) {
-                      "portrait" -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                      "landscape" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                      else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-                  }
+                  requestedOrientation = orientationOf(cfg.optString("orientation", "auto"))
                   if (cfg.optBoolean("keepScreenOn", false)) {
                       window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                  }
+                  if (cfg.optBoolean("secure", false)) {
+                      window.setFlags(
+                          WindowManager.LayoutParams.FLAG_SECURE,
+                          WindowManager.LayoutParams.FLAG_SECURE
+                      )
                   }
                   applyBars()
 
@@ -272,12 +347,23 @@ jobs:
                   swipe.isEnabled = cfg.optBoolean("pullToRefresh", false)
                   swipe.setOnChildScrollUpCallback { _, _ -> webView.scrollY > 0 }
                   swipe.setOnRefreshListener { webView.reload() }
-                  setContentView(swipe)
 
+                  root = FrameLayout(this)
+                  root.addView(swipe, FrameLayout.LayoutParams(match, match))
+                  setContentView(root)
+
+                  setupSplash()
                   setupWebView()
+                  handleLaunch(intent)
 
                   val start = cfg.optString("startUrl", "")
                   webView.loadUrl(if (start.isNotEmpty()) start else "https://$host/assets/www/index.html")
+              }
+
+              private fun orientationOf(m: String): Int = when (m) {
+                  "portrait" -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                  "landscape" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                  else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
               }
 
               private fun applyBars() {
@@ -286,15 +372,93 @@ jobs:
                   val c = WindowInsetsControllerCompat(window, window.decorView)
                   c.isAppearanceLightStatusBars = cfg.optBoolean("statusBarDarkIcons", false)
                   c.isAppearanceLightNavigationBars = cfg.optBoolean("navBarDarkIcons", false)
-                  if (cfg.optBoolean("fullscreen", false)) {
+                  val fs = cfg.optBoolean("fullscreen", false)
+                  val hideStatus = fs || cfg.optBoolean("hideStatus", false)
+                  val hideNav = fs || cfg.optBoolean("hideNav", false)
+                  if (fs || hideStatus || cfg.optBoolean("cutout", false)) {
                       if (Build.VERSION.SDK_INT >= 28) {
                           val lp = window.attributes
-                          lp.layoutInDisplayCutoutMode =
+                          lp.layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= 30)
+                              WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                          else
                               WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
                           window.attributes = lp
                       }
-                      c.hide(WindowInsetsCompat.Type.systemBars())
+                  }
+                  if (hideStatus) c.hide(WindowInsetsCompat.Type.statusBars())
+                  if (hideNav) c.hide(WindowInsetsCompat.Type.navigationBars())
+                  if (hideStatus || hideNav) {
                       c.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                  }
+              }
+
+              private fun setupSplash() {
+                  val sp = cfg.optJSONObject("splash") ?: return
+                  if (!sp.optBoolean("enabled", false)) return
+                  val v = FrameLayout(this)
+                  v.setBackgroundColor(col(sp.optString("color", "#FFFFFF"), Color.WHITE))
+                  try {
+                      val bmp = BitmapFactory.decodeStream(assets.open("splash.png"))
+                      val iv = ImageView(this)
+                      iv.setImageBitmap(bmp)
+                      iv.scaleType = ImageView.ScaleType.FIT_CENTER
+                      val w = (resources.displayMetrics.widthPixels * 0.5f).toInt()
+                      v.addView(iv, FrameLayout.LayoutParams(w, w, Gravity.CENTER))
+                  } catch (e: Exception) {
+                  }
+                  root.addView(v, FrameLayout.LayoutParams(match, match))
+                  splash = v
+                  ui.postDelayed({ splashDone = true; hideSplash() }, sp.optLong("ms", 1500L))
+                  ui.postDelayed({ pageReady = true; splashDone = true; hideSplash() }, 10000L)
+              }
+
+              private fun hideSplash() {
+                  val v = splash ?: return
+                  if (!pageReady || !splashDone) return
+                  splash = null
+                  v.animate().alpha(0f).setDuration(250).withEndAction { root.removeView(v) }.start()
+              }
+
+              private fun showCustom(view: View, cb: WebChromeClient.CustomViewCallback) {
+                  if (customView != null) {
+                      cb.onCustomViewHidden(); return
+                  }
+                  customView = view
+                  customCb = cb
+                  root.addView(view, FrameLayout.LayoutParams(match, match))
+                  swipe.visibility = View.GONE
+                  WindowInsetsControllerCompat(window, window.decorView).hide(WindowInsetsCompat.Type.systemBars())
+              }
+
+              private fun hideCustom() {
+                  val v = customView ?: return
+                  root.removeView(v)
+                  customView = null
+                  customCb?.onCustomViewHidden()
+                  customCb = null
+                  swipe.visibility = View.VISIBLE
+                  WindowInsetsControllerCompat(window, window.decorView).show(WindowInsetsCompat.Type.systemBars())
+                  applyBars()
+              }
+
+              private fun handleLaunch(i: Intent?) {
+                  val d = i?.dataString
+                  if (!d.isNullOrEmpty()) launchUrl = d
+              }
+
+              private fun sendDeepLink() {
+                  webView.evaluateJavascript(
+                      "window.dispatchEvent(new CustomEvent('deeplink',{detail:" + JSONObject.quote(launchUrl) + "}))",
+                      null
+                  )
+              }
+
+              override fun onNewIntent(intent: Intent) {
+                  super.onNewIntent(intent)
+                  handleLaunch(intent)
+                  if (launchUrl.isNotEmpty()) {
+                      launchSent = true
+                      sendDeepLink()
                   }
               }
 
@@ -307,10 +471,12 @@ jobs:
                   s.allowContentAccess = true
                   s.mediaPlaybackRequiresUserGesture = false
                   s.javaScriptCanOpenWindowsAutomatically = true
+                  s.setSupportMultipleWindows(cfg.optBoolean("popups", true))
                   val zoom = cfg.optBoolean("zoom", false)
                   s.setSupportZoom(zoom)
                   s.builtInZoomControls = zoom
                   s.displayZoomControls = false
+                  if (cfg.optBoolean("fixedTextSize", false)) s.textZoom = 100
                   s.mixedContentMode = if (cfg.optBoolean("mixedContent", true))
                       WebSettings.MIXED_CONTENT_ALWAYS_ALLOW else WebSettings.MIXED_CONTENT_NEVER_ALLOW
                   s.cacheMode = when (cfg.optString("cache", "default")) {
@@ -325,6 +491,8 @@ jobs:
                       s.useWideViewPort = true
                       s.loadWithOverviewMode = true
                   }
+                  val uaSuffix = cfg.optString("userAgentSuffix", "")
+                  if (uaSuffix.isNotEmpty()) s.userAgentString = s.userAgentString + " " + uaSuffix
                   CookieManager.getInstance().setAcceptCookie(true)
                   CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
 
@@ -343,6 +511,21 @@ jobs:
 
                       override fun onPageFinished(view: WebView, url: String?) {
                           swipe.isRefreshing = false
+                          pageReady = true
+                          hideSplash()
+                          if (launchUrl.isNotEmpty() && !launchSent) {
+                              launchSent = true
+                              sendDeepLink()
+                          }
+                      }
+
+                      override fun onReceivedError(
+                          view: WebView, request: WebResourceRequest, error: WebResourceError
+                      ) {
+                          if (request.isForMainFrame && request.url.host != host) {
+                              failedUrl = request.url.toString()
+                              view.loadUrl("https://$host/assets/offline.html")
+                          }
                       }
                   }
 
@@ -419,6 +602,40 @@ jobs:
                               .show()
                           return true
                       }
+
+                      override fun onShowCustomView(view: View, callback: CustomViewCallback) {
+                          showCustom(view, callback)
+                      }
+
+                      override fun onHideCustomView() {
+                          hideCustom()
+                      }
+
+                      override fun onCreateWindow(
+                          view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message
+                      ): Boolean {
+                          val popup = WebView(this@MainActivity)
+                          val ps = popup.settings
+                          ps.javaScriptEnabled = true
+                          ps.domStorageEnabled = true
+                          val dlg = Dialog(this@MainActivity, android.R.style.Theme_Material_Light_NoActionBar)
+                          dlg.setContentView(popup)
+                          popup.webViewClient = object : WebViewClient() {
+                              override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest): Boolean =
+                                  handleUrl(r.url)
+                          }
+                          popup.webChromeClient = object : WebChromeClient() {
+                              override fun onCloseWindow(w: WebView) {
+                                  dlg.dismiss()
+                              }
+                          }
+                          dlg.setOnDismissListener { popup.destroy() }
+                          dlg.show()
+                          val t = resultMsg.obj as WebView.WebViewTransport
+                          t.webView = popup
+                          resultMsg.sendToTarget()
+                          return true
+                      }
                   }
 
                   webView.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
@@ -452,6 +669,7 @@ jobs:
                   }
 
                   webView.addJavascriptInterface(Bridge(), "AndroidAPI")
+                  webView.addJavascriptInterface(Bridge(), "AndoridAPI")
               }
 
               private fun handleUrl(u: Uri): Boolean {
@@ -563,6 +781,27 @@ jobs:
                   }
               }
 
+              private fun showNotif(title: String, text: String) {
+                  try {
+                      val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                      nm.createNotificationChannel(
+                          NotificationChannel("main", "Notifications", NotificationManager.IMPORTANCE_DEFAULT)
+                      )
+                      val pi = PendingIntent.getActivity(
+                          this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
+                      )
+                      val n = Notification.Builder(this, "main")
+                          .setContentTitle(title)
+                          .setContentText(text)
+                          .setSmallIcon(android.R.drawable.ic_dialog_info)
+                          .setContentIntent(pi)
+                          .setAutoCancel(true)
+                          .build()
+                      nm.notify(System.currentTimeMillis().toInt(), n)
+                  } catch (e: Exception) {
+                  }
+              }
+
               inner class Bridge {
                   @JavascriptInterface
                   fun toast(m: String) {
@@ -624,6 +863,70 @@ jobs:
                   }
 
                   @JavascriptInterface
+                  fun copy(text: String) {
+                      runOnUiThread {
+                          val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                          cm.setPrimaryClip(ClipData.newPlainText("text", text))
+                          toast("Copied")
+                      }
+                  }
+
+                  @JavascriptInterface
+                  fun getBattery(): Int {
+                      return try {
+                          val bm = getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+                          bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+                      } catch (e: Exception) {
+                          -1
+                      }
+                  }
+
+                  @JavascriptInterface
+                  fun isOnline(): Boolean {
+                      return try {
+                          val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+                          val n = cm.activeNetwork
+                          val c = if (n == null) null else cm.getNetworkCapabilities(n)
+                          c != null && c.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                      } catch (e: Exception) {
+                          false
+                      }
+                  }
+
+                  @JavascriptInterface
+                  fun setOrientation(mode: String) {
+                      runOnUiThread { requestedOrientation = orientationOf(mode) }
+                  }
+
+                  @JavascriptInterface
+                  fun showNotification(title: String, text: String) {
+                      runOnUiThread {
+                          if (Build.VERSION.SDK_INT >= 33 && !hasPerm(Manifest.permission.POST_NOTIFICATIONS)) {
+                              askPerms(arrayOf(Manifest.permission.POST_NOTIFICATIONS)) { ok ->
+                                  if (ok) showNotif(title, text)
+                              }
+                          } else {
+                              showNotif(title, text)
+                          }
+                      }
+                  }
+
+                  @JavascriptInterface
+                  fun getLaunchUrl(): String = launchUrl
+
+                  @JavascriptInterface
+                  fun retry() {
+                      runOnUiThread {
+                          if (failedUrl.isNotEmpty()) webView.loadUrl(failedUrl) else webView.reload()
+                      }
+                  }
+
+                  @JavascriptInterface
+                  fun exitApp() {
+                      runOnUiThread { finishAffinity() }
+                  }
+
+                  @JavascriptInterface
                   fun getAppInfo(): String {
                       val vn = try { packageManager.getPackageInfo(packageName, 0).versionName } catch (e: Exception) { "" }
                       return JSONObject().put("package", packageName).put("version", vn).toString()
@@ -632,7 +935,23 @@ jobs:
 
               @Suppress("DEPRECATION")
               override fun onBackPressed() {
-                  if (webView.canGoBack()) webView.goBack() else super.onBackPressed()
+                  if (customView != null) {
+                      hideCustom(); return
+                  }
+                  if (webView.canGoBack()) {
+                      webView.goBack(); return
+                  }
+                  if (cfg.optBoolean("doubleBackExit", false)) {
+                      val now = System.currentTimeMillis()
+                      if (now - lastBack < 2000L) {
+                          super.onBackPressed()
+                      } else {
+                          lastBack = now
+                          toast(cfg.optString("exitMessage", "Press back again to exit"))
+                      }
+                  } else {
+                      super.onBackPressed()
+                  }
               }
 
               override fun onPause() {
@@ -650,38 +969,38 @@ jobs:
                   super.onDestroy()
               }
           }
-          EOF_5
+          EOF_6
           mkdir -p "$(dirname "app/src/main/res/values/styles.xml")"
-          cat > 'app/src/main/res/values/styles.xml' <<'EOF_6'
+          cat > 'app/src/main/res/values/styles.xml' <<'EOF_7'
           <?xml version="1.0" encoding="utf-8"?>
           <resources>
               <style name="AppTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
                   <item name="android:windowBackground">@android:color/white</item>
               </style>
           </resources>
-          EOF_6
+          EOF_7
           mkdir -p "$(dirname "app/src/main/res/xml/file_paths.xml")"
-          cat > 'app/src/main/res/xml/file_paths.xml' <<'EOF_7'
+          cat > 'app/src/main/res/xml/file_paths.xml' <<'EOF_8'
           <?xml version="1.0" encoding="utf-8"?>
           <paths>
               <cache-path name="cap" path="cap/" />
           </paths>
-          EOF_7
+          EOF_8
           mkdir -p "$(dirname "build.gradle")"
-          cat > 'build.gradle' <<'EOF_8'
+          cat > 'build.gradle' <<'EOF_9'
           plugins {
               id 'com.android.application' version '8.5.2' apply false
               id 'org.jetbrains.kotlin.android' version '1.9.24' apply false
           }
-          EOF_8
+          EOF_9
           mkdir -p "$(dirname "gradle.properties")"
-          cat > 'gradle.properties' <<'EOF_9'
+          cat > 'gradle.properties' <<'EOF_10'
           org.gradle.jvmargs=-Xmx3g
           android.useAndroidX=true
           android.nonTransitiveRClass=true
-          EOF_9
+          EOF_10
           mkdir -p "$(dirname "settings.gradle")"
-          cat > 'settings.gradle' <<'EOF_10'
+          cat > 'settings.gradle' <<'EOF_11'
           pluginManagement {
               repositories {
                   google()
@@ -697,7 +1016,7 @@ jobs:
           }
           rootProject.name = "WebApp"
           include ':app'
-          EOF_10
+          EOF_11
           python3 - <<'PYICON'
           import zlib, struct, os
           def png(n, path):
@@ -713,7 +1032,15 @@ jobs:
           PYICON
 
       - name: Build
-        run: gradle assembleRelease --no-daemon --stacktrace
+        shell: bash
+        run: gradle assembleRelease --no-daemon --console=plain 2>&1 | tee build.log
+
+      - name: Save error log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
 
       - uses: actions/upload-artifact@v4
         with:
