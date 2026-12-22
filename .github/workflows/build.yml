@@ -133,6 +133,8 @@ jobs:
           {
             "startUrl": "",
             "orientation": "auto",
+            "theme": "light",
+            "loadingBg": "#FFFFFF",
             "fullscreen": false,
             "hideStatus": false,
             "hideNav": false,
@@ -236,8 +238,10 @@ jobs:
           import android.content.Intent
           import android.content.pm.ActivityInfo
           import android.content.pm.PackageManager
+          import android.content.res.Configuration
           import android.graphics.BitmapFactory
           import android.graphics.Color
+          import android.graphics.drawable.ColorDrawable
           import android.hardware.camera2.CameraCharacteristics
           import android.hardware.camera2.CameraManager
           import android.net.ConnectivityManager
@@ -280,7 +284,9 @@ jobs:
           import androidx.core.view.WindowInsetsCompat
           import androidx.core.view.WindowInsetsControllerCompat
           import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+          import androidx.webkit.WebSettingsCompat
           import androidx.webkit.WebViewAssetLoader
+          import androidx.webkit.WebViewFeature
           import org.json.JSONObject
           import java.io.File
 
@@ -321,12 +327,20 @@ jobs:
               }
 
               override fun onCreate(savedInstanceState: Bundle?) {
-                  super.onCreate(savedInstanceState)
                   cfg = try {
                       JSONObject(assets.open("config.json").bufferedReader().use { it.readText() })
                   } catch (e: Exception) {
                       JSONObject()
                   }
+                  val themeMode = cfg.optString("theme", "light")
+                  val dark = when (themeMode) {
+                      "dark" -> true
+                      "auto" -> (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                          Configuration.UI_MODE_NIGHT_YES
+                      else -> false
+                  }
+                  if (dark) setTheme(R.style.AppThemeDark)
+                  super.onCreate(savedInstanceState)
 
                   requestedOrientation = orientationOf(cfg.optString("orientation", "auto"))
                   if (cfg.optBoolean("keepScreenOn", false)) {
@@ -340,8 +354,10 @@ jobs:
                   }
                   applyBars()
 
+                  val loadBg = col(cfg.optString("loadingBg", "#FFFFFF"), Color.WHITE)
+                  window.setBackgroundDrawable(ColorDrawable(loadBg))
                   webView = WebView(this)
-                  webView.setBackgroundColor(Color.WHITE)
+                  webView.setBackgroundColor(loadBg)
                   swipe = SwipeRefreshLayout(this)
                   swipe.addView(webView)
                   swipe.isEnabled = cfg.optBoolean("pullToRefresh", false)
@@ -349,6 +365,7 @@ jobs:
                   swipe.setOnRefreshListener { webView.reload() }
 
                   root = FrameLayout(this)
+                  root.setBackgroundColor(loadBg)
                   root.addView(swipe, FrameLayout.LayoutParams(match, match))
                   setContentView(root)
 
@@ -493,6 +510,11 @@ jobs:
                   }
                   val uaSuffix = cfg.optString("userAgentSuffix", "")
                   if (uaSuffix.isNotEmpty()) s.userAgentString = s.userAgentString + " " + uaSuffix
+                  if (cfg.optString("theme", "light") == "dark" &&
+                      WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)
+                  ) {
+                      WebSettingsCompat.setAlgorithmicDarkeningAllowed(s, true)
+                  }
                   CookieManager.getInstance().setAcceptCookie(true)
                   CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
 
@@ -977,6 +999,7 @@ jobs:
               <style name="AppTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
                   <item name="android:windowBackground">@android:color/white</item>
               </style>
+              <style name="AppThemeDark" parent="@android:style/Theme.Material.NoActionBar" />
           </resources>
           EOF_7
           mkdir -p "$(dirname "app/src/main/res/xml/file_paths.xml")"
