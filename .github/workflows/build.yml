@@ -279,6 +279,8 @@ jobs:
           import android.webkit.WebViewClient
           import android.widget.FrameLayout
           import android.widget.ImageView
+              import android.widget.ProgressBar
+              import android.content.res.ColorStateList
           import android.widget.Toast
           import androidx.core.content.FileProvider
           import androidx.core.view.WindowInsetsCompat
@@ -310,6 +312,7 @@ jobs:
               private var launchSent = false
               private var failedUrl = ""
               private var lastBack = 0L
+              private var bar: ProgressBar? = null
 
               private val host = "appassets.androidplatform.net"
               private val match = ViewGroup.LayoutParams.MATCH_PARENT
@@ -367,6 +370,11 @@ jobs:
                   root = FrameLayout(this)
                   root.setBackgroundColor(loadBg)
                   root.addView(swipe, FrameLayout.LayoutParams(match, match))
+              if (cfg.optBoolean("loadingBar", false)) {
+                  val pb = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
+                  root.addView(pb, FrameLayout.LayoutParams(match, 12, Gravity.TOP))
+                  bar = pb
+              }
                   setContentView(root)
 
                   setupSplash()
@@ -418,12 +426,23 @@ jobs:
                       val bmp = BitmapFactory.decodeStream(assets.open("splash.png"))
                       val iv = ImageView(this)
                       iv.setImageBitmap(bmp)
-                      iv.scaleType = ImageView.ScaleType.FIT_CENTER
+                      val full = sp.optBoolean("full", false)
+                  iv.scaleType = if (full) ImageView.ScaleType.CENTER_CROP else ImageView.ScaleType.FIT_CENTER
                       val w = (resources.displayMetrics.widthPixels * 0.5f).toInt()
-                      v.addView(iv, FrameLayout.LayoutParams(w, w, Gravity.CENTER))
+                      v.addView(iv, if (full) FrameLayout.LayoutParams(match, match) else FrameLayout.LayoutParams(w, w, Gravity.CENTER))
                   } catch (e: Exception) {
                   }
-                  root.addView(v, FrameLayout.LayoutParams(match, match))
+                  val kind = sp.optString("loader", "none")
+              if (kind != "none") {
+                  val line = kind == "bar"
+                  val pb = if (line) ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal) else ProgressBar(this)
+                  pb.isIndeterminate = true
+                  pb.indeterminateTintList = ColorStateList.valueOf(col(sp.optString("loaderColor", "#2563EB"), Color.BLUE))
+                  val lp = FrameLayout.LayoutParams(if (line) 500 else 120, if (line) 30 else 120, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
+                  lp.bottomMargin = 200
+                  v.addView(pb, lp)
+              }
+              root.addView(v, FrameLayout.LayoutParams(match, match))
                   splash = v
                   ui.postDelayed({ splashDone = true; hideSplash() }, sp.optLong("ms", 1500L))
                   ui.postDelayed({ pageReady = true; splashDone = true; hideSplash() }, 10000L)
@@ -546,12 +565,23 @@ jobs:
                       ) {
                           if (request.isForMainFrame && request.url.host != host) {
                               failedUrl = request.url.toString()
+              if (cfg.optBoolean("noNetDialog", false)) {
+                  AlertDialog.Builder(this@MainActivity)
+                      .setMessage("اتصال برقرار نشد")
+                      .setPositiveButton("تلاش دوباره") { _, _ -> view.loadUrl(failedUrl) }
+                      .setNegativeButton("خروج") { _, _ -> finish() }
+                      .show()
+              }
                               view.loadUrl("https://$host/assets/offline.html")
                           }
                       }
                   }
 
                   webView.webChromeClient = object : WebChromeClient() {
+              override fun onProgressChanged(view: WebView, p: Int) {
+                  bar?.progress = p
+                  bar?.visibility = if (p < 100) View.VISIBLE else View.GONE
+              }
                       override fun onPermissionRequest(request: PermissionRequest) {
                           val need = ArrayList<String>()
                           val grant = ArrayList<String>()
@@ -963,7 +993,15 @@ jobs:
                   if (webView.canGoBack()) {
                       webView.goBack(); return
                   }
-                  if (cfg.optBoolean("doubleBackExit", false)) {
+                  if (cfg.optBoolean("exitDialog", false)) {
+                  AlertDialog.Builder(this)
+                      .setMessage("از برنامه خارج می‌شوید؟")
+                      .setPositiveButton("بله") { _, _ -> finish() }
+                      .setNegativeButton("خیر", null)
+                      .show()
+                  return
+              }
+              if (cfg.optBoolean("doubleBackExit", false)) {
                       val now = System.currentTimeMillis()
                       if (now - lastBack < 2000L) {
                           super.onBackPressed()
@@ -1069,3 +1107,30 @@ jobs:
         with:
           name: template-apk
           path: app/build/outputs/apk/release/*.apk
+
+      - name: Put template into builder
+        if: hashFiles('builder.txt') != ''
+        run: |
+          cat > inject.py <<'PYINJ'
+          import base64, glob, os, re, subprocess
+          apk = glob.glob('app/build/outputs/apk/release/*.apk')[0]
+          tool = sorted(glob.glob(os.environ['ANDROID_HOME'] + '/build-tools/*/aapt2'))[-1]
+          dump = subprocess.check_output([tool, 'dump', 'resources', apk], text=True)
+          part = dump.split('mipmap/ic_launcher', 1)[1]
+          found = re.findall(r'\((m|h|xh|xxh|xxxh)dpi[^)]*\) \(file\) (\S+)', part)[:5]
+          size = {'m': 48, 'h': 72, 'xh': 96, 'xxh': 144, 'xxxh': 192}
+          assert len(found) == 5, found
+          icons = 'const ICON_FILES={' + ','.join("'%s':%d" % (p, size[d]) for d, p in found) + '};'
+          html = open('builder.txt', encoding='utf-8').read()
+          b64 = base64.b64encode(open(apk, 'rb').read()).decode()
+          html, a = re.subn(r'(<script type="text/plain" id="tpl">).*?(</script>)', lambda m: m[1] + b64 + m[2], html, 1, re.S)
+          html, b = re.subn(r'const ICON_FILES=\{[^}]*\};', lambda m: icons, html, 1)
+          assert a == 1 and b == 1
+          open('APK_Builder.html', 'w', encoding='utf-8').write(html)
+          PYINJ
+          python3 inject.py
+      - if: hashFiles('builder.txt') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: APK_Builder
+          path: APK_Builder.html
